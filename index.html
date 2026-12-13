@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="style.css">
+  <title>Salon BookingSystem</title>
+</head>
+<body>
+  <main>
+    <h1>Studio Shear</h1>
+    <p>Open daily, 9:00–18:00</p>
+
+    <h2>Choose a service</h2>
+    <div id="services"></div>
+    <h2>Pick a date</h2>
+    <input type="date" id="date">
+    <h2>Pick a time</h2>
+    <div id="slots"></div>
+    <h2>Your details</h2>
+    <input id="name" placeholder="Full name" autocomplete="name">
+<input id="phone" placeholder="Phone number" type="tel" autocomplete="tel">
+<button id="book">Book appointment</button>
+<div id="message"></div>
+    
+    <hr style="margin-top:40px">
+<h2>Staff area</h2>
+<div id="login">
+  <input id="email" type="email" placeholder="Staff email" autocomplete="username">
+  <input id="pass" type="password" placeholder="Password" autocomplete="current-password">
+  <button id="signin">Sign in</button>
+  <div id="loginMsg"></div>
+</div>
+<div id="staff" hidden>
+  <div id="list"></div>
+  <button id="signout">Sign out</button>
+</div>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+  <script>
+  const SUPABASE_URL = "https://flawmbmerqngixadtxce.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_U8H73NP9ymnS2oh86-r31Q_1Pwe2uDL";
+const sb = supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+  // Each service: [name, minutes, price]
+  const SERVICES = [
+    ["Haircut", 30, 10],
+    ["Cut & blow-dry", 60, 10],
+    ["Beard trim", 30, 5],
+    ["Colour", 60, 15]
+  ];
+
+  let chosenService = null;  // nothing picked yet
+
+  function showServices() {
+    const box = document.getElementById("services");
+    box.innerHTML = "";  // clear old buttons
+
+    SERVICES.forEach((service, i) => {
+      const btn = document.createElement("button");
+      btn.textContent = `${service[0]} · ${service[1]} min · $${service[2]}`;
+      if (chosenService === i) btn.classList.add("on");
+      btn.onclick = () => {
+        chosenService = i;
+        showServices();  // redraw so the picked one highlights
+      };
+      box.appendChild(btn);
+    });
+  }
+const esc = s => String(s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function loadList() {
+  const { data, error } = await sb.from("bookings").select("*")
+    .gte("date", today).order("slot");
+  const list = document.getElementById("list");
+  if (error) { list.textContent = "Couldn't load bookings."; return; }
+  if (!data.length) { list.textContent = "No upcoming appointments."; return; }
+  list.innerHTML = data.map(b => `
+    <div class="msg">
+      <b>${esc(b.date)} at ${esc(b.time)}</b><br>
+      ${esc(b.service)} · ${esc(b.name)} · ${esc(b.phone)}<br>
+      <button data-slot="${esc(b.slot)}">Cancel</button>
+    </div>`).join("");
+}
+
+async function checkLogin() {
+  const { data } = await sb.auth.getSession();
+  const loggedIn = !!data.session;
+  document.getElementById("login").hidden = loggedIn;
+  document.getElementById("staff").hidden = !loggedIn;
+  if (loggedIn) loadList();
+}
+
+document.getElementById("signin").onclick = async () => {
+  const { error } = await sb.auth.signInWithPassword({
+    email: document.getElementById("email").value,
+    password: document.getElementById("pass").value
+  });
+  if (error) document.getElementById("loginMsg").textContent = "Wrong email or password.";
+  else checkLogin();
+};
+
+document.getElementById("signout").onclick = async () => {
+  await sb.auth.signOut();
+  checkLogin();
+};
+
+document.getElementById("list").onclick = async e => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  if (btn.dataset.sure !== "1") {
+    btn.dataset.sure = "1";
+    btn.textContent = "Tap again to confirm";
+    return;
+  }
+  const { error } = await sb.from("bookings").delete().eq("slot", btn.dataset.slot);
+  if (error) btn.textContent = "Couldn't cancel";
+  else { loadList(); 
+  loadTaken(); }
+};
+checkLogin();
+  showServices();
+  // Opening hours
+const OPEN = 9;    // 9:00
+const CLOSE = 18;  // 18:00
+const STEP = 30;   // minutes between slots
+
+// Build the list of times: "09:00", "09:30", ...
+const TIMES = [];
+for (let m = OPEN * 60; m < CLOSE * 60; m += STEP) {
+  const hour = String(Math.floor(m / 60)).padStart(2, "0");
+  const min = String(m % 60).padStart(2, "0");
+  TIMES.push(hour + ":" + min);
+}
+
+let chosenTime = null;
+let taken = new Set();  // times already booked on the chosen date
+// Set the date picker to today, and block past dates
+const dateInput = document.getElementById("date");
+const today = new Date().toISOString().slice(0, 10);
+dateInput.value = today;
+dateInput.min = today;
+
+async function loadTaken() {
+  const { data, error } = await sb.rpc("taken_slots", { d: dateInput.value });
+  taken = new Set(error ? [] : data);
+  showSlots();
+}
+function showSlots() {
+  const box = document.getElementById("slots");
+  box.innerHTML = "";
+  const now = new Date();
+
+  TIMES.forEach(time => {
+    const btn = document.createElement("button");
+    btn.textContent = time;
+    const slotDate = new Date(dateInput.value + "T" + time);
+    if (new Date(dateInput.value + "T" + time) < now || taken.has(time)) btn.disabled = true;
+    if (slotDate < now || taken.has(time)) btn.disabled = true; // time already passed
+    if (chosenTime === time) btn.classList.add("on");
+    btn.onclick = () => {
+      chosenTime = time;
+      showSlots();
+    };
+    box.appendChild(btn);
+  });
+}
+
+// When the date changes, clear the chosen time and redraw
+dateInput.onchange = () => {
+  chosenTime = null;
+  loadTaken();
+};
+showSlots();
+const nameInput = document.getElementById("name");
+const phoneInput = document.getElementById("phone");
+const message = document.getElementById("message");
+
+function showMessage(text) {
+  message.textContent = text;
+  message.className = "msg";
+}
+document.getElementById("book").onclick = async () => {
+  if (chosenService === null) return showMessage("Please choose a service.");
+  if (!chosenTime) return showMessage("Please pick a time.");
+  if (!nameInput.value.trim()) return showMessage("Please enter your name.");
+  if (!phoneInput.value.trim()) return showMessage("Please enter your phone number.");
+
+  const booking = {
+    slot: dateInput.value + "_" + chosenTime.replace(":", ""),
+    service: SERVICES[chosenService][0],
+    date: dateInput.value,
+    time: chosenTime,
+    name: nameInput.value.trim(),
+    phone: phoneInput.value.trim()
+  };
+
+  const bookBtn = document.getElementById("book");
+  bookBtn.disabled = true;
+
+  const { error } = await sb.from("bookings").insert(booking);
+
+  if (error && error.code === "23505") {
+    showMessage("That time was just taken. Pick another slot.");
+  } else if (error) {
+    showMessage("Couldn't save the booking. Please try again.");
+    console.log(error);
+  } else {
+    showMessage(`Booked: ${booking.service} on ${booking.date} at ${booking.time}. See you then, ${booking.name}!`);
+    chosenTime = null;
+    showSlots();
+  }
+
+  bookBtn.disabled = false;
+};
+</script>
+</body>
+</html>
